@@ -10,6 +10,7 @@ A landing page rebuilt from a reference screenshot. Its hand-drawn illustrations
 engine/ink.py                 the painting engine: supersampled, pressure-varying ink strokes + flat colour shapes
 scripts/trace.py              v2: traces the reference's line work and redraws it with the engine
 scripts/v1-hand-placed/*.py   v1: the same illustrations with strokes placed by hand
+cpp/                          C++17 port of the engine and tracer (same output, about 10x faster)
 assets/                       final illustrations (transparent PNG)
 page/index.html               the landing page (open it in a browser; fonts load from Google Fonts)
 screenshots/                  page renders and comparisons
@@ -54,6 +55,21 @@ The crop boxes in `trace.py` are for a 474×1112 reference screenshot. Change th
 | ![skate](screenshots/compare-skate.png) | ![girl](screenshots/compare-girl.png) |
 
 The bottom of the headphone girl is cut off in the reference screenshot, so those lines stop where the screenshot stops.
+
+## C++ version
+
+`cpp/` holds a C++17 port of the engine and tracer. It needs only libpng and renders all three illustrations in about 1.5 s. Build steps and the differences from the Python version are in [cpp/README.md](cpp/README.md).
+
+```bash
+cmake -S cpp -B cpp/build && cmake --build cpp/build -j
+./cpp/build/ink_trace path/to/reference.png all cpp/out
+```
+
+![reference vs Python vs C++](screenshots/cpp-vs-python-skate.png)
+
+| | |
+|---|---|
+| ![boy](screenshots/cpp-vs-python-boy.png) | ![girl](screenshots/cpp-vs-python-girl.png) |
 
 ## The page
 
