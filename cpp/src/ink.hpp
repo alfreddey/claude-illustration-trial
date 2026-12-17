@@ -24,6 +24,10 @@ inline double norm(Vec a) { return std::hypot(a.x, a.y); }
 struct Color { float r, g, b; };
 constexpr Color INK{20, 20, 22};
 constexpr Color ORANGE{238, 110, 76};
+constexpr Color PERI{169, 182, 242};    // periwinkle (the reference's background)
+constexpr Color SUN{247, 201, 72};      // sunflower yellow
+constexpr Color PEACH{248, 201, 174};   // skin
+constexpr Color MINT{159, 216, 194};
 constexpr double PI = 3.14159265358979323846;
 
 using Pressure = std::function<double(double)>;  // t in [0,1] -> radius multiplier
@@ -37,8 +41,53 @@ struct StrokeOpts {
     Pressure press = nullptr;
 };
 
+struct StrokeRec {  // what stroke() laid down, in output px: dab centres and radii
+    std::vector<Vec> c;
+    std::vector<double> r;
+    Color color;
+};
+struct BlobRec { std::vector<Vec> poly; double cx, cy; Color color; };
+struct FillRec { std::vector<Vec> poly; Color color; };
+
 class Paper {
 public:
+    const std::vector<StrokeRec>& strokes() const { return strokes_; }
+    const std::vector<BlobRec>& blobs() const { return blobs_; }
+    const std::vector<FillRec>& fills() const { return fills_; }
+
+    // a loose flat-colour shape (risograph-style): a closed spline through pts
+    // with a soft wobble, nudged by `offset` off the ink lines
+    void fill_shape(const std::vector<Vec>& pts, Color c, Vec offset = {3, 2}, double wobble = 1.2) {
+        std::vector<Vec> ring = pts; ring.push_back(pts.front());
+        std::vector<Vec> path = spline(ring, 6);
+        double ph = rnd(0, 6.28), f = rnd(0.05, 0.09);
+        std::vector<Vec> poly;
+        for (size_t i = 0; i + 1 < path.size(); ++i) {
+            Vec t = path[(i + 1) % path.size()] - path[i ? i - 1 : path.size() - 2];
+            double L = norm(t); if (L == 0) L = 1;
+            Vec n{-t.y / L, t.x / L};
+            poly.push_back(path[i] + offset + n * (wobble * std::sin(i * f + ph)));
+        }
+        fills_.push_back({poly, c});
+        // scanline fill at supersampled resolution (even-odd)
+        double ymin = 1e9, ymax = -1e9;
+        for (auto& q : poly) { ymin = std::min(ymin, q.y); ymax = std::max(ymax, q.y); }
+        int y0 = std::max(0, int(ymin * SS)), y1 = std::min(H_ - 1, int(ymax * SS) + 1);
+        std::vector<double> xs;
+        for (int y = y0; y <= y1; ++y) {
+            double yc = (y + 0.5) / SS;
+            xs.clear();
+            for (size_t i = 0; i < poly.size(); ++i) {
+                Vec a = poly[i], b = poly[(i + 1) % poly.size()];
+                if ((a.y <= yc) != (b.y <= yc)) xs.push_back((a.x + (yc - a.y) / (b.y - a.y) * (b.x - a.x)) * SS);
+            }
+            std::sort(xs.begin(), xs.end());
+            for (size_t i = 0; i + 1 < xs.size(); i += 2)
+                for (int x = std::max(0, int(std::ceil(xs[i] - 0.5))); x <= std::min(W_ - 1, int(std::floor(xs[i + 1] - 0.5))); ++x)
+                    over(x, y, c, 1.f);
+        }
+    }
+
     static constexpr int SS = 4;  // supersample factor
 
     Paper(int w, int h, unsigned seed = 1)
@@ -113,13 +162,17 @@ public:
         acc.push_back(res.back());
         const size_t m = acc.size();
         double pr = rnd(0.85, 1.1), r0 = o.w * SS / 2;
+        StrokeRec rec; rec.color = o.color;
         for (size_t j = 0; j < m; ++j) {
             double t = double(j) / std::max<size_t>(1, m - 1);
             double k = o.closed ? 1.0 : 1 - o.taper * (1 - std::pow(std::sin(PI * t), 0.45));
             if (o.press) k *= o.press(t);
             k *= pr * (1 + 0.12 * std::sin(j * 0.013 + ph2));
-            dab(acc[j].x * SS, acc[j].y * SS, std::max(0.6, r0 * k), o.color);
+            double R = std::max(0.6, r0 * k);
+            dab(acc[j].x * SS, acc[j].y * SS, R, o.color);
+            rec.c.push_back(acc[j]); rec.r.push_back(R / SS);
         }
+        strokes_.push_back(std::move(rec));
     }
 
     void line(Vec a, Vec b, StrokeOpts o = {}) {
@@ -136,6 +189,13 @@ public:
     // filled circle with a faint low-frequency wobble in its outline
     void blob(double cx, double cy, double r, Color c = ORANGE, double irregular = 0.012) {
         double ph = rnd(0, 6.28);
+        BlobRec br; br.color = c; br.cx = cx; br.cy = cy;
+        for (int i = 0; i < 96; ++i) {
+            double th = 2 * PI * i / 96;
+            double rr = r * (1 + irregular * std::sin(3 * th + ph) + irregular * 0.6 * std::sin(5 * th + 2 * ph));
+            br.poly.push_back({cx + rr * std::cos(th), cy + rr * std::sin(th)});
+        }
+        blobs_.push_back(br);
         double X = cx * SS, Y = cy * SS, R = r * SS * (1 + 1.6 * irregular);
         int x0 = std::max(0, int(X - R - 2)), x1 = std::min(W_ - 1, int(X + R + 2));
         int y0 = std::max(0, int(Y - R - 2)), y1 = std::min(H_ - 1, int(Y + R + 2));
@@ -189,6 +249,9 @@ private:
     int w_, h_, W_, H_;
     std::vector<float> rgba_;
     std::mt19937 rng_;
+    std::vector<StrokeRec> strokes_;
+    std::vector<BlobRec> blobs_;
+    std::vector<FillRec> fills_;
 };
 
 }  // namespace ink

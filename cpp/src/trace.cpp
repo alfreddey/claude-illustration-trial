@@ -9,6 +9,7 @@
 // usage: ink_trace <reference.png> <boy|skate|girl|all> [out_dir]
 #include "ink.hpp"
 #include "png_io.hpp"
+#include "svg_out.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -315,7 +316,7 @@ static double median(std::vector<double> v) {
 
 // ---------------------------------------------------------------- build
 struct Job {
-    std::string name;
+    std::string name, label;
     Box box;
     int out_scale = 3;
     std::vector<Box> exclude, faded;
@@ -323,6 +324,7 @@ struct Job {
     int min_len = 6, pad = 4;
     bool no_orange = false;
     std::function<void(Paper&, const std::vector<std::array<double, 3>>&)> extra;
+    std::function<void(Paper&)> paint;  // colour fills, painted under the ink
 };
 
 static void build(const ImageRGBA& ref, const Job& job, const std::string& out_dir) {
@@ -372,6 +374,7 @@ static void build(const ImageRGBA& ref, const Job& job, const std::string& out_d
 
     const double k = double(job.out_scale) / UP;
     Paper p(int(W * k), int(H * k), 5);
+    if (job.paint && !std::getenv("INK_NO_COLOR")) job.paint(p);
     std::vector<std::array<double, 3>> blobs;
     if (!job.no_orange) {  // fit a circle to each large orange region
         std::vector<int> sizes; auto lab = label(orange, W, H, true, sizes);
@@ -437,6 +440,13 @@ static void build(const ImageRGBA& ref, const Job& job, const std::string& out_d
     ImageRGBA crop; crop.w = bx1 - bx0 + 1; crop.h = by1 - by0 + 1; crop.px.resize(size_t(crop.w) * crop.h * 4);
     for (int y = 0; y < crop.h; ++y) std::copy_n(full.at(bx0, by0 + y), crop.w * 4, crop.at(0, y));
     write_png(out_dir + "/" + job.name + "_c.png", crop);
+    {   // animatable SVG with the same crop
+        SvgOptions so; so.id = job.name; so.label = job.label;
+        so.vx = bx0; so.vy = by0; so.vw = crop.w; so.vh = crop.h;
+        std::string svg = to_svg(p, so);
+        FILE* f = std::fopen((out_dir + "/" + job.name + ".svg").c_str(), "wb");
+        if (f) { std::fwrite(svg.data(), 1, svg.size(), f); std::fclose(f); }
+    }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::printf("%-6s strokes %3d  size %dx%d  %.0f ms\n", job.name.c_str(), nstrokes, crop.w, crop.h, ms);
 }
@@ -450,15 +460,54 @@ int main(int argc, char** argv) {
 
     std::vector<Job> jobs;
     {   // string + boy + shadow; the balloon itself is the page's dot
-        Job j; j.name = "boy"; j.box = {288, 121, 402, 396}; j.no_orange = true; jobs.push_back(j);
+        Job j; j.name = "boy"; j.label = "A boy in overalls floating away, holding the balloon's string"; j.box = {288, 121, 402, 396}; j.no_orange = true;
+        j.paint = [](Paper& p) {  // coordinates are output px (3x the reference crop)
+            p.fill_shape({{100, 470}, {130, 428}, {200, 428}, {252, 410}, {286, 380}, {292, 440}, {288, 520}, {250, 470}, {150, 476}, {118, 520}, {102, 512}}, SUN);  // shirt
+            p.fill_shape({{256, 250}, {268, 236}, {292, 244}, {292, 300}, {288, 372}, {262, 376}, {258, 310}}, PEACH);           // raised arm
+            p.fill_shape({{80, 372}, {96, 334}, {134, 306}, {188, 292}, {240, 300}, {272, 330}, {280, 366}, {258, 400},
+                          {214, 420}, {160, 428}, {112, 418}, {86, 398}}, PEACH);                                                 // head
+            p.fill_shape({{42, 372}, {50, 362}, {62, 366}, {62, 382}, {48, 384}}, PEACH);                                         // ear
+            p.fill_shape({{132, 472}, {164, 462}, {238, 456}, {264, 452}, {274, 520}, {282, 566}, {280, 640}, {264, 670},
+                          {236, 668}, {222, 612}, {204, 594}, {192, 640}, {176, 682}, {142, 684}, {130, 604}, {124, 522}}, PERI); // overalls
+            p.fill_shape({{98, 590}, {118, 586}, {124, 608}, {108, 614}}, PEACH);                                                 // hand
+            p.fill_shape({{136, 698}, {188, 690}, {196, 716}, {172, 738}, {142, 730}}, ORANGE);                                   // shoes
+            p.fill_shape({{244, 692}, {280, 686}, {284, 712}, {264, 724}, {246, 714}}, ORANGE);
+        };
+        jobs.push_back(j);
     }
     {
-        Job j; j.name = "skate"; j.box = {95, 645, 345, 845}; jobs.push_back(j);
+        Job j; j.name = "skate"; j.label = "A woman in a sun hat reading on a deck chair that rides a skateboard, under an orange sun"; j.box = {95, 645, 345, 845};
+        j.paint = [](Paper& p) {
+            p.fill_shape({{94, 529}, {104, 526}, {400, 528}, {698, 530}, {706, 533}, {706, 544}, {698, 547}, {400, 546}, {104, 545}, {94, 542}}, PERI);                                                  // board
+            p.fill_shape({{100, 346}, {134, 336}, {214, 430}, {272, 520}, {242, 526}, {170, 452}}, MINT);                       // chair back
+            p.fill_shape({{22, 332}, {70, 300}, {130, 268}, {186, 228}, {234, 194}, {262, 178}, {256, 202}, {216, 242},
+                          {170, 278}, {112, 312}, {52, 336}}, SUN);                                                             // hat brim
+            p.fill_shape({{98, 256}, {102, 230}, {122, 214}, {150, 214}, {166, 236}, {170, 262}, {130, 270}}, SUN);             // hat crown
+            p.fill_shape({{150, 322}, {186, 312}, {206, 346}, {192, 372}, {160, 366}}, PEACH);                                   // face
+            p.fill_shape({{160, 356}, {192, 350}, {226, 380}, {236, 420}, {216, 442}, {182, 402}}, ORANGE);                      // swimsuit
+            p.fill_shape({{300, 332}, {332, 320}, {372, 316}, {346, 392}, {320, 396}, {302, 362}}, SUN);                         // book
+            p.fill_shape({{384, 318}, {440, 306}, {560, 306}, {680, 310}, {696, 318}, {680, 334}, {600, 340}, {480, 350},
+                          {440, 380}, {400, 388}}, PEACH);                                                                       // extended leg
+            p.fill_shape({{330, 450}, {392, 380}, {440, 366}, {476, 408}, {512, 458}, {536, 504}, {600, 512}, {606, 522},
+                          {530, 524}, {498, 488}, {462, 430}, {432, 410}, {372, 458}, {342, 488}}, PEACH);                       // bent leg
+            p.fill_shape({{286, 482}, {350, 470}, {356, 524}, {290, 530}}, PERI);                                                // shorts
+        };
+        jobs.push_back(j);
     }
     {
-        Job j; j.name = "girl"; j.box = {238, 895, 474, 1112};
+        Job j; j.name = "girl"; j.label = "A girl leaning back with orange headphones, hand on her head"; j.box = {238, 895, 474, 1112};
         j.faded = {{372, 1000, 474, 1112}};   // the app's translucent search button in the screenshot
         j.exclude = {{358, 923, 377, 946}};   // headband block: redrawn by hand below
+        j.paint = [](Paper& p) {
+            p.fill_shape({{388, 122}, {432, 110}, {472, 130}, {492, 170}, {522, 200}, {542, 242}, {546, 300}, {532, 360},
+                          {506, 402}, {470, 412}, {432, 382}, {416, 322}, {400, 280}, {390, 230}, {394, 180}}, PERI);         // hair
+            p.fill_shape({{60, 440}, {84, 392}, {132, 370}, {200, 360}, {262, 330}, {302, 282}, {352, 300}, {402, 262},
+                          {432, 300}, {422, 400}, {382, 470}, {322, 512}, {240, 522}, {152, 502}, {92, 472}}, SUN);           // sweater
+            p.fill_shape({{272, 140}, {300, 120}, {332, 130}, {346, 170}, {332, 214}, {326, 252}, {306, 286}, {284, 262},
+                          {270, 202}, {264, 166}}, PEACH);                                                                     // face
+            p.fill_shape({{250, 96}, {290, 60}, {330, 44}, {370, 80}, {394, 120}, {360, 140}, {300, 132}, {256, 116}}, PEACH); // hand on head
+            p.fill_shape({{60, 352}, {120, 336}, {186, 346}, {200, 400}, {160, 422}, {80, 412}}, PEACH);                       // hand on knee
+        };
         j.extra = [](Paper& p, const std::vector<std::array<double, 3>>& blobs) {
             if (!blobs.empty()) {  // ring inside the ear cup
                 auto [cx, cy, r] = blobs[0];
